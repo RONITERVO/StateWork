@@ -38,6 +38,10 @@ To relocate several top-level documents into a mirrored folder tree in one pass,
 
 ## Verify a package
 
+`cad.PackAndGo(folder, rename, includeDrawings)` packs `Doc` flattened with new file names and checks every save status; `cad.StoredReferences(path)` lists what a packed file points at. Renaming referenced files needs Pack and Go: a file copy under a new name leaves the assembly and derived parts pointing at the old names. The parent of derived parts (Insert into New Part, Save Bodies) is in the Pack and Go list and must be renamed with them.
+
+A same-named document open in the session defeats the audit as well as the live check: `GetDocumentDependencies2` reported the path of an open `Name.SLDPRT` from another folder for every packed file that references `Name.SLDPRT`, even with `SearchFlag = false`. If that document is the user's, do not close it: audit an identical pack made under other names in a scratch folder, say that the real package is unverified live, and finish the check once the document is closed.
+
 Extract into a new private folder. Confirm ZIP integrity and a complete native dependency set. Close only job-owned candidate documents first, then open the extracted assembly and drawings without another same-named model already loaded. Inspect resolved component and drawing paths: a successful open can otherwise borrow an already open original and conceal a missing packaged file.
 
 Compare extracted members with archive bytes and verify the required models/views. Do not rerun expensive geometry calculations solely because a byte-identical part was copied. Recheck geometry when packaging, reference resolution or a model/configuration change leaves a material question. Record the native packaging command/returned statuses as execution evidence; saved artifacts alone do not prove which command produced them.
