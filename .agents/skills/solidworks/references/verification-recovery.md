@@ -4,6 +4,7 @@ Read before declaring any SOLIDWORKS result complete, and when a call does not r
 
 ## Checklist
 
+- When the source supplies a finished model or the reviewer's answer file, inspect its feature tree, sketch relations and feature options and compare them with yours: the method is assessed, not only the shape. A matching outline built by a different feature (a loft where a guide-curve sweep was taught) fails review.
 - Compare critical geometry with values derived from the source: volume against an analytic expectation, exact extents, hole positions and counts, and interfaces. Do not compare with the script's own constants.
 - Check feature errors (`GetErrorCode2`), sketch constrained status, body count and validity, mate errors and component constrained status in every required configuration.
 - In configured models, confirm that nothing you added is suppressed in another configuration (`PartlySuppressedFeatures`), and check body count per configuration: a floating boss or silently suppressed feature shows up there first.

@@ -267,6 +267,41 @@ cad.CaptureView(Path.Combine(outDir, "preview.png"), new double[] { 1, 1, 1 }, n
 List<string> closed = cad.CloseDocumentsUnder(outDir, false);   // drawings, assemblies, then parts; throws if any stay open
 ```
 
+## Sweep with guide curves
+
+```csharp
+// Profile: no size dimension. Its points are tied to the guide and the path, which then drive it along the sweep.
+cad.OpenSketch(right);
+ISketchArc circle = cad.Circle(0, -15, 0, 30);
+cad.Relate("sgVERTICALPOINTS2D", circle.GetCenterPoint2(), "origin");   // centre in line with the origin
+cad.Relate("sgCOINCIDENT", circle, guideStartPoint);                    // circumference on the guide curve
+cad.Relate("sgCOINCIDENT", circle, pathStartPoint);                     // and on the path
+IFeature profile = cad.CloseSketch("Profile", out status);              // expect 3
+cad.SweepWithGuides(profile, path, new object[] { guide }, true, "Grip");
+
+// Path and two guides that rise and tilt (edge curves + a crest curve): corners pierced, base line left free.
+cad.SweepWithGuides(profile, outerEdgeCurve, new object[] { innerEdgeCurve, crest3dSketch }, true, "Cover",
+    swTwistControlType_e.swTwistControlFollowFirstSecondGuideCurves);
+```
+
+Why sweeps fail, and the check that the guides were used, are in [features.md](features.md#feature-calls-that-misbehave-through-the-api-2025).
+
+## Lofted and filled surfaces into a solid
+
+```csharp
+IFeature side = cad.LoftSurfaceGuided(
+    new List<object> { new object[] { frontArc }, new object[] { midArc }, new object[] { rearArc } },   // arcs as open groups
+    new List<object> { cad.Feature("BottomEdge"), cad.Feature("PartingLine") },                         // sketch + projected curve
+    swTangencyType_e.swTangencyNormalToProfile, swTangencyType_e.swTangencyNormalToProfile, "Side");
+IFeature helper = cad.SurfaceExtrude(crownSketch, "Helper", 12.7, true);         // away from the half being built
+cad.FillSurface(new List<IEdge> { helperEdge, sideTopEdge }, new List<bool> { true, false }, "Top");   // tangent, contact
+cad.MirrorBodies(right, new[] { sideBody, topBody }, false, "Mirror");
+cad.PlanarSurface(new object[] { bottomEdgeA, bottomEdgeB }, "Bottom");
+cad.Knit(cad.SheetBodies().Where(b => b.Name != "Helper"), true, "Solid");      // retries with gap control
+```
+
+Find the edges by geometry after each feature (end points on the mirror plane, height of the mid point) and check one solid body with no faults at the end.
+
 ## Part built in the assembly (top-down)
 
 ```csharp

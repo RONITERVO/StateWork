@@ -1205,6 +1205,23 @@ namespace SwKit
                     if (box[0] < border || box[1] < border || box[2] > size[0] - border || box[3] > size[1] - border) outside.Add(name);
                     if (block != null && Overlap(box, block)) onBlock.Add(name);
                 }
+            // Sheet notes (AddNote) grow to the right with their text: a long line runs into the title block although its
+            // anchor is clear of it. Notes anchored inside the title block belong to the sheet format and are skipped.
+            if (block != null)
+            {
+                IView sheetView = (IView)Drawing.GetFirstView();
+                foreach (INote n in ((object[])(sheetView == null ? null : sheetView.GetNotes()) ?? new object[0]).Cast<INote>())
+                {
+                    double[] e = n.GetExtent() as double[];
+                    double[] p = ((IAnnotation)n.GetAnnotation()).GetPosition() as double[];
+                    if (e == null || p == null) continue;
+                    double[] box = { Math.Min(e[0], e[3]) * 1000, Math.Min(e[1], e[4]) * 1000, Math.Max(e[0], e[3]) * 1000, Math.Max(e[1], e[4]) * 1000 };
+                    bool anchoredInBlock = p[0] * 1000 >= block[0] && p[0] * 1000 <= block[2] && p[1] * 1000 >= block[1] && p[1] * 1000 <= block[3];
+                    if (anchoredInBlock || !Overlap(box, block)) continue;
+                    string text = n.GetText() ?? "";
+                    onBlock.Add("note \"" + (text.Length > 30 ? text.Substring(0, 30) + "..." : text) + "\" reaches x " + Math.Round(box[2]) + " mm");
+                }
+            }
             return new Dictionary<string, object> {
                 { "outside", outside }, { "overlapping", overlapping }, { "onTitleBlock", onBlock },
                 { "titleBlockMm", block == null ? null : block.Select(v => Math.Round(v)).ToArray() } };
@@ -2043,6 +2060,71 @@ namespace SwKit
             return Checked(last, name);
         }
 
+        /// <summary>Surface loft with end constraints. Each profile or guide is one of: a sketch or curve feature (IFeature:
+        /// a sketch with a single contour, a projected or composite curve), a chain of sketch segments of one sketch
+        /// (object[]: the open or closed group the SelectionManager picks when one sketch holds several profiles), or a model
+        /// edge. Profiles are taken in list order. start/end: swTangencyNone, or swTangencyNormalToProfile so that the
+        /// surface leaves the end profiles square to their plane (a half model then mirrors without a crease).
+        /// Profiles must reach the guides: pierce or coincident relations at both ends of every profile.</summary>
+        public IFeature LoftSurfaceGuided(IList<object> profiles, IList<object> guides, swTangencyType_e start, swTangencyType_e end, string name)
+        {
+            Step("surface loft " + name);
+            int before = Features(null).Count;
+            Doc.ClearSelection2(true);
+            ISelectionMgr sm = (ISelectionMgr)Doc.SelectionManager;
+            List<string> how = new List<string>();
+            int group = 1;
+            foreach (IList<object> set in new[] { profiles, guides })
+            {
+                int mark = set == profiles ? 1 : 2;
+                foreach (object item in set)
+                {
+                    SelectData data = (SelectData)sm.CreateSelectData();
+                    data.Mark = mark;
+                    string what = mark == 1 ? "profile " : "guide ";
+                    if (item is IFeature)
+                    {
+                        if (!((IFeature)item).Select2(true, mark)) throw new CadException(name + ": " + what + ((IFeature)item).Name + " not selected");
+                        how.Add(what + ((IFeature)item).Name);
+                    }
+                    else if (item is object[])
+                    {
+                        object[] chain = (object[])item;
+                        HashSet<string> wanted = new HashSet<string>(chain.Select(EntityKey));
+                        ISketch sketch = (ISketch)((ISketchSegment)chain[0]).GetSketch();
+                        List<ISketchContour> all = ((object[])sketch.GetSketchContours() ?? new object[0]).Select(o => (ISketchContour)o).ToList();
+                        List<ISketchContour> parts = all.Where(c => ((object[])c.GetSketchSegments() ?? new object[0]).Select(EntityKey).All(wanted.Contains)).ToList();
+                        HashSet<string> covered = new HashSet<string>(parts.SelectMany(c => ((object[])c.GetSketchSegments()).Select(EntityKey)));
+                        if (!covered.SetEquals(wanted)) throw new CadException(name + ": the sketch contours do not cover exactly the " + chain.Length + " segments of " + what + group);
+                        foreach (ISketchContour c in parts)
+                        {
+                            SelectData contourData = (SelectData)sm.CreateSelectData();
+                            contourData.Mark = mark;
+                            Doc.SetNextSelectionGroupId(group);
+                            if (!c.Select2(true, contourData)) throw new CadException(name + ": contour of " + what + group + " not selected");
+                        }
+                        how.Add(what + group + ": " + parts.Count + " contour(s)");
+                    }
+                    else if (item is IEntity)
+                    {
+                        if (!((IEntity)item).Select4(true, data)) throw new CadException(name + ": " + what + "edge not selected");
+                        how.Add(what + "edge");
+                    }
+                    else throw new CadException(name + ": unsupported loft input " + (item == null ? "null" : item.GetType().Name));
+                    group++;
+                }
+            }
+            int expected = how.Count;
+            Note(name + ": " + string.Join(", ", how));
+            Doc.InsertLoftRefSurface2(false, true, false, 1, (short)start, (short)end);
+            Doc.ClearSelection2(true);
+            List<IFeature> after = Features(null);
+            IFeature last = after.LastOrDefault();
+            if (after.Count == before || last == null || last.GetTypeName2() != "BlendRefSurface")
+                throw new CadException(name + ": no lofted surface was created (" + string.Join(", ", how) + ")");
+            return Checked(last, name);
+        }
+
         /// <summary>Convert Entities: projects sketch segments or model edges into the open sketch (On Edge relations keep them
         /// linked). Use it to turn loops of a 3D sketch into closed 2D profiles.</summary>
         public void ConvertEntities(params object[] items)
@@ -2320,6 +2402,22 @@ namespace SwKit
                 return null;
             }
             return f;
+        }
+
+        /// <summary>Plane parallel to a plane feature or planar face through a point: a sketch point (for example a spline
+        /// point of a closed sketch) or a vertex. The plane follows the point when the sketch is edited.</summary>
+        public IFeature PlaneParallelThrough(object plane, object point, string name)
+        {
+            Step("plane " + name);
+            Doc.ClearSelection2(true);
+            bool first = plane is IFeature ? ((IFeature)plane).Select2(false, 0) : ((IEntity)plane).Select4(false, MarkData(0));
+            if (!first) throw new CadException(name + ": reference plane not selected");
+            bool second = point is ISketchPoint ? ((ISketchPoint)point).Select4(true, MarkData(1)) : ((IEntity)point).Select4(true, MarkData(1));
+            if (!second) throw new CadException(name + ": point not selected");
+            object made = Doc.FeatureManager.InsertRefPlane((int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Parallel, 0,
+                (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Coincident, 0, 0, 0);
+            Doc.ClearSelection2(true);
+            return Checked(made, name);
         }
 
         /// <summary>Plane parallel to a plane feature or planar face, offset in mm. flip puts it on the opposite side.</summary>
@@ -3156,19 +3254,51 @@ namespace SwKit
             return Checked(f, name);
         }
 
+        /// <summary>Fill surface with an edge setting per boundary edge: tangent[i] true = Tangent to the face at that
+        /// edge, false = Contact. Typical half-model patch: Tangent on the edge of a helper surface extruded square to the
+        /// symmetry plane, Contact on the edge of the side surface. Select surface EDGES, never the sketches behind them.</summary>
+        public IFeature FillSurface(IList<IEdge> boundary, IList<bool> tangent, string name)
+        {
+            if (boundary.Count != tangent.Count) throw new CadException(name + ": one tangent flag per boundary edge is required");
+            Doc.ClearSelection2(true);
+            ISelectionMgr sm = (ISelectionMgr)Doc.SelectionManager;
+            for (int i = 0; i < boundary.Count; i++)
+            {
+                SelectData data = (SelectData)sm.CreateSelectData();
+                data.Mark = tangent[i] ? 513 : 257;
+                if (!((IEntity)boundary[i]).Select4(true, data)) throw new CadException(name + ": boundary edge " + i + " not selected");
+            }
+            IFeature f = Doc.FeatureManager.InsertFillSurface2(2, 0, null, null, null, null);
+            Doc.ClearSelection2(true);
+            return Checked(f, name);
+        }
+
         /// <summary>Knit surface bodies; formSolid closes a watertight set into a solid body.</summary>
         public IFeature Knit(IEnumerable<IBody2> sheets, bool formSolid, string name)
         {
-            Doc.ClearSelection2(true);
-            ISelectionMgr sm = (ISelectionMgr)Doc.SelectionManager;
-            foreach (IBody2 b in sheets)
+            // Without Gap Control a watertight set of lofted, filled and mirrored surfaces knits into a CLOSED SURFACE body
+            // (no open edges, no faults) and "create solid" is silently skipped; with Gap Control on it becomes a solid.
+            List<string> names = sheets.Select(b => b.Name).ToList();
+            int solidsBefore = Bodies().Count;
+            IFeature f = null;
+            foreach (bool gapControl in formSolid ? new[] { false, true } : new[] { false })
             {
-                SelectData data = (SelectData)sm.CreateSelectData();
-                data.Mark = 1;
-                if (!b.Select2(true, data)) throw new CadException(name + ": surface body not selected");
+                Doc.ClearSelection2(true);
+                ISelectionMgr sm = (ISelectionMgr)Doc.SelectionManager;
+                foreach (IBody2 b in SheetBodies().Where(b => names.Contains(b.Name)))
+                {
+                    SelectData data = (SelectData)sm.CreateSelectData();
+                    data.Mark = 1;
+                    if (!b.Select2(true, data)) throw new CadException(name + ": surface body not selected");
+                }
+                f = Doc.FeatureManager.InsertSewRefSurface(gapControl, formSolid, true, 0.0001, 0.0001);
+                Doc.ClearSelection2(true);
+                if (f == null) throw new CadException(name + ": knit was not created");
+                if (!formSolid || Bodies().Count > solidsBefore) break;
+                if (gapControl) throw new CadException(name + ": the knit surface did not become a solid (open edges or faults? check the sheet body)");
+                Step(name + ": knit stayed a surface body, retrying with gap control");
+                Delete(f);
             }
-            IFeature f = Doc.FeatureManager.InsertSewRefSurface(false, formSolid, true, 0.0001, 0.0001);
-            Doc.ClearSelection2(true);
             return Checked(f, name);
         }
 
@@ -3399,12 +3529,31 @@ namespace SwKit
         /// (sketches or sketch segments, mark 2). The profile should be pierced to the guides.</summary>
         public IFeature SweepWithGuides(IFeature profileSketch, object path, IEnumerable<object> guides, bool merge, string name)
         {
+            return SweepWithGuides(profileSketch, path, guides, merge, name, swTwistControlType_e.swTwistControlFollowPath);
+        }
+
+        /// <summary>Sweep with guide curves and an explicit orientation/twist type. Path and guides may be sketches, 3D
+        /// sketches, projected curves (features) or sketch segments. The guides only shape the body when the profile is tied
+        /// to them: pierce (or coincident) relations from profile points to each guide and to the path, and no relation that
+        /// pins the profile's size or attitude (no diameter, no horizontal base line). With a path and two guides that
+        /// rise and tilt, use swTwistControlFollowFirstSecondGuideCurves; FollowPath then fails or ignores the guides.
+        /// Check the result against a point of a guide away from the profile (a body between straight end profiles means
+        /// the guides were ignored).</summary>
+        public IFeature SweepWithGuides(IFeature profileSketch, object path, IEnumerable<object> guides, bool merge, string name, swTwistControlType_e twist)
+        {
+            Step("sweep with guides " + name);
             Doc.ClearSelection2(true);
             if (!profileSketch.Select2(false, 1)) throw new CadException(name + ": profile not selected");
             if (!SelectMarked(path, 4)) throw new CadException(name + ": path not selected");
+            int expected = 2;
             foreach (object g in guides)
+            {
                 if (!SelectMarked(g, 2)) throw new CadException(name + ": guide curve not selected");
-            object made = Doc.FeatureManager.InsertProtrusionSwept4(false, false, (int)swTwistControlType_e.swTwistControlFollowPath,
+                expected++;
+            }
+            int selected = ((ISelectionMgr)Doc.SelectionManager).GetSelectedObjectCount2(-1);
+            if (selected != expected) throw new CadException(name + ": " + selected + " of " + expected + " sweep inputs selected");
+            object made = Doc.FeatureManager.InsertProtrusionSwept4(false, false, (int)twist,
                 false, false, 0, 0, false, 0, 0, 0, 0, merge, false, true, 0, true, false, 0, (int)swSweepDirection_e.swSweepDirection1);
             Doc.ClearSelection2(true);
             return Checked(made, name);
@@ -3492,6 +3641,22 @@ namespace SwKit
             return made;
         }
 
+
+        /// <summary>One-direction surface extrusion of a sketch; reverse extrudes against the sketch normal (for a helper
+        /// surface that must lie outside the half being modelled, e.g. the tangency reference of a fill surface).</summary>
+        public IFeature SurfaceExtrude(IFeature sketch, string name, double depthMm, bool reverse)
+        {
+            int before = Features(null).Count;
+            Doc.ClearSelection2(true);
+            if (!sketch.Select2(false, 0)) throw new CadException(name + ": sketch not selected");
+            Doc.FeatureManager.FeatureExtruRefSurface3(true, reverse, (int)swStartConditions_e.swStartSketchPlane, 0,
+                (int)swEndConditions_e.swEndCondBlind, (int)swEndConditions_e.swEndCondBlind, depthMm * Mm, 0.01,
+                false, false, false, false, 0, 0, false, false, false, false, false, false, false, false);
+            Doc.ClearSelection2(true);
+            List<IFeature> all = Features(null);
+            if (all.Count == before) throw new CadException(name + ": surface extrusion was not created");
+            return Checked(all[all.Count - 1], name);
+        }
 
         /// <summary>Surface extrusion of a sketch, both directions (depth2Mm = 0 for one direction).</summary>
         public IFeature SurfaceExtrude(IFeature sketch, string name, double depth1Mm, double depth2Mm)
@@ -4343,6 +4508,71 @@ namespace SwKit
             double l = Math.Sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
             if (l < 1e-12) throw new CadException("zero direction");
             return new double[] { v[0] / l, v[1] / l, v[2] / l };
+        }
+
+        // ------------------------------------------------------------------ packaging
+
+        /// <summary>Pack and Go of Doc (assembly, part or drawing with everything it references) into an existing folder,
+        /// flattened. rename maps a source file name ("Old.SLDPRT", case-insensitive) to its new file name; references are
+        /// rewritten by SOLIDWORKS, which a plain file copy with new names cannot do. Returns "source -> target" per document.
+        /// Throws when a document is not saved with status Succeed, when a rename key matches no document or when two
+        /// documents would get the same name. Afterwards audit the packed files with StoredReferences and open the packed
+        /// top level with no same-named document loaded.</summary>
+        public List<string> PackAndGo(string folder, IDictionary<string, string> rename, bool includeDrawings)
+        {
+            Step("pack and go to " + folder);
+            if (!Directory.Exists(folder)) throw new CadException("Pack and Go folder does not exist: " + folder);
+            PackAndGo pack = (PackAndGo)Doc.Extension.GetPackAndGo();
+            if (pack == null) throw new CadException("GetPackAndGo returned nothing (is the document saved?)");
+            pack.IncludeDrawings = includeDrawings;
+            pack.IncludeSimulationResults = false;
+            pack.IncludeToolboxComponents = false;
+            pack.IncludeSuppressed = true;
+            object namesObject;
+            if (!pack.GetDocumentNames(out namesObject)) throw new CadException("Pack and Go: document list not available");
+            string[] names = ((object[])namesObject).Select(o => (string)o).ToArray();
+            Dictionary<string, string> map = new Dictionary<string, string>(rename ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
+            HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string[] targets = new string[names.Length];
+            for (int i = 0; i < names.Length; i++)
+            {
+                string file = Path.GetFileName(names[i]);
+                string target;
+                if (map.TryGetValue(file, out target)) used.Add(file); else target = file;
+                targets[i] = Path.Combine(folder, target);
+                if (File.Exists(targets[i])) throw new CadException("Pack and Go target exists already: " + targets[i]);
+            }
+            string missing = string.Join(", ", map.Keys.Where(k => !used.Contains(k)));
+            if (missing.Length > 0) throw new CadException("Pack and Go: no packed document is named " + missing + " (documents: " + string.Join(", ", names.Select(Path.GetFileName)) + ")");
+            if (targets.Distinct(StringComparer.OrdinalIgnoreCase).Count() != targets.Length) throw new CadException("Pack and Go: two documents map to the same target name");
+            pack.FlattenToSingleFolder = true;
+            if (!pack.SetSaveToName(true, folder)) throw new CadException("Pack and Go: folder not accepted: " + folder);
+            if (!pack.SetDocumentSaveToNames(targets)) throw new CadException("Pack and Go: target names not accepted");
+            int[] statuses = (int[])Doc.Extension.SavePackAndGo(pack);
+            List<string> done = new List<string>();
+            List<string> failed = new List<string>();
+            for (int i = 0; i < names.Length; i++)
+            {
+                int status = statuses != null && i < statuses.Length ? statuses[i] : -1;
+                string line = names[i] + " -> " + targets[i];
+                if (status != (int)swPackAndGoSaveStatus_e.swPackAndGoSaveStatus_Succeed || !File.Exists(targets[i])) failed.Add(line + " (status " + status + ")");
+                done.Add(line);
+            }
+            if (failed.Count > 0) throw new CadException("Pack and Go failed for: " + string.Join("; ", failed));
+            Note("packed " + names.Length + " documents to " + folder);
+            return done;
+        }
+
+        /// <summary>References stored in a CLOSED or open document file, all levels, as "name -> stored path" (no search
+        /// rules applied, so a packed file that still points at its original location shows that location). Includes the
+        /// parents of derived parts (Insert into New Part, Save Bodies, mirrored parts).</summary>
+        public List<string> StoredReferences(string path)
+        {
+            object[] pairs = App.GetDocumentDependencies2(path, true, false, false) as object[];
+            List<string> list = new List<string>();
+            if (pairs == null) return list;
+            for (int i = 0; i + 1 < pairs.Length; i += 2) list.Add((string)pairs[i] + " -> " + (string)pairs[i + 1]);
+            return list;
         }
 
         // ------------------------------------------------------------------ exports

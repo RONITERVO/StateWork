@@ -3,7 +3,7 @@
 Generated from `scripts/lib/SwKit.cs` by `scripts/kit-index.ps1`; do not edit by hand. Regenerate after changing the kit
 (`powershell.exe -NoProfile -File scripts/kit-index.ps1`); `-Check` exits 1 when this file is stale and the offline suite
 runs it. Lengths are millimetres and angles degrees unless a name says otherwise. Search this file for a verb (Extrude,
-Section, Mate, Bom ...) before writing raw API, then read the full `///` summary in SwKit.cs. 235 members.
+Section, Mate, Bom ...) before writing raw API, then read the full `///` summary in SwKit.cs. 242 members.
 
 ## CadException
 
@@ -149,6 +149,7 @@ Section, Mate, Bom ...) before writing raw API, then read the full `///` summary
 - `ISketchSegment Spline(params double[][] pointsMm)` - Spline through model points (mm) in the open 2D or 3D sketch, placed exactly. A 2-point spline is fully defined by its end points; tangent relations at the ends then shape it without adding freedom.
 - `IFeature CompositeCurve(object[] segments, string name)` - Composite curve feature from sketch segments or edges (a closed or open chain): the API counterpart of a SelectionManager group, usable as a loft profile, guide curve or sweep path.
 - `IFeature LoftSurfaceFromGroups(List<object[]> profiles, List<object[]> guides, string name)` - Surface loft through profiles with guide curves, each given as a chain of segments of one (closed) 2D or 3D sketch, as the SelectionManager's Select Group does in the UI.
+- `IFeature LoftSurfaceGuided(IList<object> profiles, IList<object> guides, swTangencyType_e start, swTangencyType_e end, string name)` - Surface loft with end constraints. Each profile or guide is one of: a sketch or curve feature (IFeature: a sketch with a single contour, a projected or composite curve), a chain of sketch segments of one sketch (object[]: the open or closed group the Selection ...
 - `void ConvertEntities(params object[] items)` - Convert Entities: projects sketch segments or model edges into the open sketch (On Edge relations keep them linked). Use it to turn loops of a 3D sketch into closed 2D profiles.
 - `IFeature LoftSurface(List<IFeature> profileSketches, List<object> guides, string name)` - Surface loft through profile sketches (each a closed loop) with guide curves. A guide may be a sketch feature, a sketch segment (its own contour in its sketch is selected) or an edge. Profiles get mark 1, guides mark 2.
 - `List<ISketchPoint> SketchPointsAt(double xMm, double yMm, double zMm)` - Every point of the open sketch at a model point (mm): end points of different entities until merged.
@@ -162,6 +163,7 @@ Section, Mate, Bom ...) before writing raw API, then read the full `///` summary
 - `IFeature CutDrafted(IFeature sketch, string name, double depthMm, bool alongNormal, double draftDeg, bool outward)` - Blind (depthMm > 0) or through-all cut with a draft: inward narrows the cut with depth (a countersink cone from a circle on the face), outward widens it. Direction as in Cut: alongNormal true cuts along the sketch normal. Checks that material was removed.
 - `IFeature ExtrudeDrafted(IFeature sketch, string name, double depthMm, bool reverse, double draftDeg, bool outward)` - Boss extrusion with a draft angle (inward tapers the walls toward the far end), blind depth, along the sketch normal unless reverse.
 - `IFeature CutExpecting(IFeature sketch, string name, double depthMm, double expectedRemovedMm3, double toleranceMm3)` - Cut whose direction is chosen by the material it must remove: tries both directions and keeps the one whose removed volume is expectedRemovedMm3 within toleranceMm3. Use for holes through a specific wall or tab.
+- `IFeature PlaneParallelThrough(object plane, object point, string name)` - Plane parallel to a plane feature or planar face through a point: a sketch point (for example a spline point of a closed sketch) or a vertex. The plane follows the point when the sketch is edited.
 - `IFeature OffsetPlane(object reference, string name, double distanceMm, bool flip)` - Plane parallel to a plane feature or planar face, offset in mm. flip puts it on the opposite side.
 - `IFeature Shell(IFace2[] openFaces, double thicknessMm, string name)` - Constant-wall shell removing the given faces (wall grows inward).
 - `IFeature Fillet(IEdge[] edges, double radiusMm, string name)` - Constant-radius fillet on edges.
@@ -205,6 +207,7 @@ Section, Mate, Bom ...) before writing raw API, then read the full `///` summary
 - `IFeature ProjectedCurve(IFeature sketchA, IFeature sketchB, string name)` - Projected curve, sketch on sketch: the 3D curve where the extrusions of two sketches on different planes meet (for example a top-view outline and a side-view profile).
 - `IFeature PlanarSurface(object[] boundary, string name)` - Planar surface bounded by a closed sketch or a set of coplanar edges.
 - `IFeature FillSurface(IEnumerable<IEdge> boundary, bool tangent, string name)` - Fill surface over a closed loop of edges; tangent = true keeps it tangent to the faces at the edges.
+- `IFeature FillSurface(IList<IEdge> boundary, IList<bool> tangent, string name)` - Fill surface with an edge setting per boundary edge: tangent[i] true = Tangent to the face at that edge, false = Contact.
 - `IFeature Knit(IEnumerable<IBody2> sheets, bool formSolid, string name)` - Knit surface bodies; formSolid closes a watertight set into a solid body.
 - `double BodyVolumeMm3(IBody2 body)` - Volume of one body in mm3.
 - `IFeature Thicken(IFace2 face, double thicknessMm, int side, bool merge, string name)` - Thickens a surface face into a new solid body (merge off). side: 0 = side one, 1 = side two, 2 = both sides. With both sides the thickness applies to EACH side (0.5 gives a 1.0 slab).
@@ -218,11 +221,13 @@ Section, Mate, Bom ...) before writing raw API, then read the full `///` summary
 - `IFeature MirrorBodies(object plane, IEnumerable<IBody2> bodies, bool merge, string name)` - Mirror solid bodies about a plane (feature) or planar face; merge joins the copies to the originals.
 - `IFeature MirrorFeatures(object plane, IEnumerable<IFeature> features, string name)` - Mirror features about a plane (feature) or planar face. Mirrored bosses merge like the seed; use this rather than MirrorBodies when the seed feature merged into a body that also holds other geometry.
 - `IFeature SweepWithGuides(IFeature profileSketch, object path, IEnumerable<object> guides, bool merge, string name)` - Sweep with guide curves: profile sketch (mark 1), path sketch/curve/edge (mark 4) and guide curves (sketches or sketch segments, mark 2). The profile should be pierced to the guides.
+- `IFeature SweepWithGuides(IFeature profileSketch, object path, IEnumerable<object> guides, bool merge, string name, swTwistControlType_e twist)` - Sweep with guide curves and an explicit orientation/twist type. Path and guides may be sketches, 3D sketches, projected curves (features) or sketch segments.
 - `IFeature ProjectOnFaces(IFeature sketch, IEnumerable<IFace2> faces, bool reverse, string name)` - Projected curve "sketch on faces": projects a sketch along its normal onto faces (reverse flips the direction, needed when the faces surround the sketch plane).
 - `IFeature Helix(IFeature circleSketch, swHelixDefinedBy_e def, double heightMm, double pitchMm, double revolutions, double startAngleDeg, bool clockwise, bool reversed, string name)` - Helix from a sketch with one circle. def: swHelixDefinedBy_e; reversed runs it against the sketch normal.
 - `double[] CurveEndsMm(IFeature curveFeature)` - Start and end points (mm) of a reference curve feature (helix, projected or composite curve): [x0, y0, z0, x1, y1, z1] over its first and last segments.
 - `List<IBody2> SheetBodies()` - Surface bodies of the part (sheet bodies), hidden ones included like Bodies().
 - `List<ISketchSegment> MirrorCopy(List<ISketchSegment> segments, ISketchSegment axis)` - Mirror copies of sketch segments in the open sketch about a construction line (originals kept).
+- `IFeature SurfaceExtrude(IFeature sketch, string name, double depthMm, bool reverse)` - One-direction surface extrusion of a sketch; reverse extrudes against the sketch normal (for a helper surface that must lie outside the half being modelled, e.g. the tangency reference of a fill surface).
 - `IFeature SurfaceExtrude(IFeature sketch, string name, double depth1Mm, double depth2Mm)` - Surface extrusion of a sketch, both directions (depth2Mm = 0 for one direction).
 - `IFeature CutWithSurface(IFeature surface, string name, Func<bool> keep)` - Cut with Surface: tries both sides and keeps the first whose result satisfies keep (for example "the bottom is still at Y = 0"); the surface body is hidden afterwards.
 - `IFeature Chamfer(IEdge[] edges, double distanceMm, string name)` - Equal-distance 45 degree chamfer on edges.
@@ -285,6 +290,11 @@ Section, Mate, Bom ...) before writing raw API, then read the full `///` summary
 
 - `void CaptureView(string path, double[] towardViewer, double[] up)` - Saves the active view of Doc as an image (png/jpg by extension) looking along -towardViewer with screen-up close to up (model directions). Shaded with edges; planes, sketches and origins hidden; view settings restored.
 - `string SaveNamedView(string name, double[] towardViewer, double[] up)` - Saves a named view in the model looking along -towardViewer with screen-up close to up (model directions), for drawings of models whose 'up' is not +Y: use the name as the orientation of ModelView/StandardViews (CreateDrawViewFromModelView3 accepts named views ...
+
+## Packaging
+
+- `List<string> PackAndGo(string folder, IDictionary<string, string> rename, bool includeDrawings)` - Pack and Go of Doc (assembly, part or drawing with everything it references) into an existing folder, flattened.
+- `List<string> StoredReferences(string path)` - References stored in a CLOSED or open document file, all levels, as "name -> stored path" (no search rules applied, so a packed file that still points at its original location shows that location).
 
 ## Exports
 
